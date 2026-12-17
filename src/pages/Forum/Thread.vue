@@ -358,16 +358,13 @@
                 </article>
               </div>
 
-              <div v-if="replyPagination.HasMore" class="reply-panel__footer">
-                <q-btn
-                  outline
-                  no-caps
-                  color="primary"
-                  :loading="loadingMoreReplies"
-                  label="加载更多回复"
-                  @click="handleLoadMoreReplies"
-                />
-              </div>
+              <forum-page-loader
+                v-if="replyPagination.HasMore"
+                class="reply-panel__footer"
+                :loading="loadingMoreReplies"
+                :error="paginationError"
+                @load="handleLoadMoreReplies"
+              />
             </section>
           </main>
 
@@ -431,7 +428,7 @@ import TimeAgo from '@/components/TimeAgo.vue'
 import UserAvatar from '@/components/UserAvatar.vue'
 
 import { useInitRequest } from '@/composition/biz/useInitRequest'
-import { useLoadingFn } from '@/composition/useFnLoading'
+import { useIsActivated } from '@/composition/useIsActivated'
 
 import {
   createCommunityReply,
@@ -444,6 +441,8 @@ import {
   toggleThreadFavorite,
   toggleThreadLike,
 } from '@/services/forum'
+
+import ForumPageLoader from './components/ForumPageLoader.vue'
 
 import type {
   CommunityPagination,
@@ -468,6 +467,7 @@ const { user } = storeToRefs(appStore)
 const $q = useQuasar()
 const router = useRouter()
 const route = useRoute()
+const isActivated = useIsActivated()
 
 const thread = ref<CommunityThreadDetail | null>(null)
 const replyItems = ref<CommunityThreadReply[]>([])
@@ -484,6 +484,8 @@ const submittingReply = ref(false)
 const draftReply = ref('')
 const loadError = ref('')
 const replyError = ref('')
+const paginationError = ref('')
+let latestThreadRequest = 0
 const replyPage = ref(1)
 const replyTarget = ref<CommunityReplyTarget | null>(null)
 const replyComposerRef = ref<HTMLElement | null>(null)
@@ -681,11 +683,15 @@ function focusReplyFromNotification(focus: CommunityThreadDetail['Focus']) {
 async function loadThread(options: { appendReplies?: boolean; trackView?: boolean } = {}) {
   const appendReplies = options.appendReplies ?? false
   const nextReplyPage = appendReplies ? replyPage.value + 1 : 1
+  const requestedThreadId = threadId.value
+  const requestId = ++latestThreadRequest
 
+  paginationError.value = ''
   if (appendReplies) {
     loadingMoreReplies.value = true
   } else {
     loading.value = true
+    loadingMoreReplies.value = false
     loadError.value = ''
     replyPage.value = 1
     replyItems.value = []
@@ -693,37 +699,59 @@ async function loadThread(options: { appendReplies?: boolean; trackView?: boolea
     draftReply.value = ''
   }
 
-  const data = await getCommunityThread(threadId.value, nextReplyPage, undefined, {
-    trackView: options.trackView ?? !appendReplies,
-    // 每页都带锚点：服务端把它所在楼层置顶在第一页、后续页跳过，翻页才不会重复
-    focusReplyId: notificationReplyId.value ?? undefined,
-  })
+  try {
+    const data = await getCommunityThread(requestedThreadId, nextReplyPage, undefined, {
+      trackView: options.trackView ?? !appendReplies,
+      // 每页都带锚点：服务端把它所在楼层置顶在第一页、后续页跳过，翻页才不会重复
+      focusReplyId: notificationReplyId.value ?? undefined,
+    })
 
-  if (!data) {
-    thread.value = null
-    loadError.value = '当前帖子不存在。'
-    loading.value = false
-    loadingMoreReplies.value = false
-    return
+    if (requestId !== latestThreadRequest || requestedThreadId !== threadId.value) return
+
+    if (!data) {
+      if (appendReplies) {
+        paginationError.value = '更多回复加载失败，请稍后重试。'
+      } else {
+        thread.value = null
+        loadError.value = '当前帖子不存在。'
+      }
+      return
+    }
+
+    thread.value = data
+    replyPage.value = nextReplyPage
+    const existingIds = new Set(replyItems.value.map((reply) => reply.Id))
+    replyItems.value = appendReplies
+      ? [...replyItems.value, ...data.ReplyItems.filter((reply) => !existingIds.has(reply.Id))]
+      : data.ReplyItems
+    pushRecentThreadHistory({
+      id: data.Id,
+      title: data.Title,
+      boardName: data.BoardName,
+      viewedAt: Date.now(),
+    })
+  } catch (err) {
+    if (requestId !== latestThreadRequest || requestedThreadId !== threadId.value) return
+
+    if (appendReplies) {
+      paginationError.value = err instanceof Error && err.message ? err.message : '更多回复加载失败，请稍后重试。'
+    } else {
+      thread.value = null
+      loadError.value = err instanceof Error && err.message ? err.message : '帖子加载失败，请稍后重试。'
+    }
+  } finally {
+    if (requestId === latestThreadRequest) {
+      loading.value = false
+      loadingMoreReplies.value = false
+    }
   }
 
-  thread.value = data
-  replyPage.value = nextReplyPage
-  replyItems.value = appendReplies ? [...replyItems.value, ...data.ReplyItems] : data.ReplyItems
-  pushRecentThreadHistory({
-    id: data.Id,
-    title: data.Title,
-    boardName: data.BoardName,
-    viewedAt: Date.now(),
-  })
-
-  loading.value = false
-  loadingMoreReplies.value = false
-
-  // v-if=loading 与列表互斥，必须先关骨架屏再等一帧，列表 DOM 才存在
-  await nextTick()
+  // 等首屏 DOM 存在后再跳到通知中的回复；加载更多不改变滚动位置。
   if (!appendReplies) {
-    focusReplyFromNotification(data.Focus)
+    await nextTick()
+    if (requestId === latestThreadRequest && requestedThreadId === threadId.value) {
+      focusReplyFromNotification(thread.value?.Focus)
+    }
   }
 }
 
@@ -934,38 +962,35 @@ async function handleLoadMoreChildReplies(parentReplyId: number) {
 }
 
 function handleLoadMoreReplies() {
-  if (loadingMoreReplies.value || !replyPagination.value.HasMore) {
+  if (
+    !isActivated.value ||
+    loading.value ||
+    loadingMoreReplies.value ||
+    thread.value?.Id !== threadId.value ||
+    !replyPagination.value.HasMore
+  ) {
     return
   }
 
   void loadThread({ appendReplies: true })
 }
 
-const requestThread = useLoadingFn(async () => {
-  handledNotificationFocusKey.value = ''
-  await loadThread()
-})
-
-useInitRequest(requestThread, () => threadId.value)
-
-watch(
-  () => threadId.value,
-  () => {
-    void requestThread()
-  },
-)
-
-watch(
-  () => notificationFocusKey.value,
-  (current, previous) => {
-    if (!current || current === previous || !route.meta.reload) {
-      return
-    }
-
+useInitRequest(
+  async () => {
     handledNotificationFocusKey.value = ''
-    void loadThread({ trackView: false })
+    await loadThread()
   },
+  () => threadId.value,
 )
+
+watch([threadId, notificationReplyId], ([id, current], [previousId, previous]) => {
+  if (!isActivated.value || id !== previousId || !current || current === previous || !route.meta.reload) {
+    return
+  }
+
+  handledNotificationFocusKey.value = ''
+  void loadThread({ trackView: false })
+})
 </script>
 
 <style scoped lang="scss">
@@ -1396,8 +1421,6 @@ watch(
 }
 
 .reply-panel__footer {
-  display: flex;
-  justify-content: center;
   margin-top: 18px;
 }
 

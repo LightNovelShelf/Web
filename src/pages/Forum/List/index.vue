@@ -205,7 +205,10 @@ async function loadCommunityHome(options: { append?: boolean } = {}) {
 
     payload.value = nextPayload
     currentPage.value = page
-    feedItems.value = append ? [...feedItems.value, ...nextPayload.Feed] : nextPayload.Feed
+    const existingIds = new Set(feedItems.value.map((item) => item.Id))
+    feedItems.value = append
+      ? [...feedItems.value, ...nextPayload.Feed.filter((item) => !existingIds.has(item.Id))]
+      : nextPayload.Feed
   } catch (err) {
     if (requestId !== latestRequestId.value || queryKey !== routeQueryKey.value) {
       return
@@ -280,7 +283,10 @@ async function loadCommunityFeed(options: { append?: boolean } = {}) {
     }
 
     currentPage.value = page
-    feedItems.value = append ? [...feedItems.value, ...nextPayload.Feed] : nextPayload.Feed
+    const existingIds = new Set(feedItems.value.map((item) => item.Id))
+    feedItems.value = append
+      ? [...feedItems.value, ...nextPayload.Feed.filter((item) => !existingIds.has(item.Id))]
+      : nextPayload.Feed
   } catch (err) {
     if (requestId !== latestRequestId.value || queryKey !== routeQueryKey.value) {
       return
@@ -350,7 +356,7 @@ function handleSubCategoryChange(nextSubCategoryKey: string) {
 }
 
 function handleLoadMore() {
-  if (!pagination.value.HasMore || loading.value || loadingMore.value) {
+  if (!isActivated.value || !pagination.value.HasMore || loading.value || loadingMore.value) {
     return
   }
 

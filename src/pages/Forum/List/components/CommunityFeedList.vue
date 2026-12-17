@@ -77,12 +77,6 @@
     </div>
 
     <div v-else-if="items.length" class="feed__list">
-      <div v-if="error" class="feed__inline-error">
-        <q-icon name="mdiAlertCircleOutline" size="18px" color="negative" />
-        <span class="feed__state-text">{{ error.trim() || '加载更多失败，请稍后重试。' }}</span>
-        <q-btn flat no-caps color="primary" label="重试加载更多" @click="$emit('retry')" />
-      </div>
-
       <community-thread-card v-for="item in items" :key="item.Id" :item="item" />
     </div>
 
@@ -109,14 +103,11 @@
       <div class="feed__page">
         第 {{ pagination.Page }} / {{ pagination.TotalPages }} 页，共 {{ pagination.Total }} 条
       </div>
-      <q-btn
-        v-if="pagination.HasMore"
-        unelevated
-        no-caps
-        color="primary"
+      <forum-page-loader
+        v-if="pagination.HasMore && !loading"
         :loading="loadingMore"
-        label="加载更多"
-        @click="$emit('load-more')"
+        :error="error"
+        @load="$emit('load-more')"
       />
     </div>
   </section>
@@ -126,6 +117,7 @@
 import { OverlayScrollbarsComponent } from 'overlayscrollbars-vue'
 import { useQuasar } from 'quasar'
 
+import ForumPageLoader from '../../components/ForumPageLoader.vue'
 import CommunityThreadCard from './CommunityThreadCard.vue'
 
 import type {
@@ -318,17 +310,6 @@ const scopeOptions = [
   text-align: center;
 }
 
-.feed__inline-error {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 12px 14px;
-  border: 1px solid rgba(248, 113, 113, 0.22);
-  border-radius: 16px;
-  background: color-mix(in srgb, var(--community-card-bg-soft) 78%, #7f1d1d 22%);
-  flex-wrap: wrap;
-}
-
 .feed__state-title {
   color: var(--community-text);
   font-size: 18px;
@@ -416,10 +397,6 @@ const scopeOptions = [
   .feed__footer {
     align-items: stretch;
     flex-direction: column;
-  }
-
-  .feed__footer .q-btn {
-    width: 100%;
   }
 }
 </style>
